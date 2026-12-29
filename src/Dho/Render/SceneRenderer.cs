@@ -408,6 +408,7 @@ internal sealed class SceneRenderer : IDisposable
     public void Multiply() => _gfx.Multiply();
     public void Opaque() => _gfx.Opaque();
     public void Translucent() => _gfx.Translucent();
+    public void Glow() => _gfx.Glow();
 
     public void Draw(Mesh mesh, in Matrix4x4 world, Vector4? tint = null, ID3D11ShaderResourceView? texture = null, bool baked = false, bool soft = false, bool figure = false, bool cloth = false, bool emblem = false, bool multiply = false)
     {

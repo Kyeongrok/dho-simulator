@@ -578,6 +578,7 @@ internal sealed class GameWindow : IDisposable
         double steer = 0;
         if (_keys.Contains('A') || _keys.Contains(Win32.VK_LEFT)) steer -= 1;
         if (_keys.Contains('D') || _keys.Contains(Win32.VK_RIGHT)) steer += 1;
+        _voyage.SteerDouble = _keys.Contains(Win32.VK_CONTROL);      // Ctrl 을 누른 채 조타하면 한 번에 두 배로 꺾는다
         _voyage.Update(dt, steer);
         if (_music != null)
         {
@@ -624,6 +625,7 @@ internal sealed class GameWindow : IDisposable
             if (Vector2.Distance(goal, keeper.Spot) < 90f) goal = _grid.Nearest(keeper.Spot + front * 160f);      // 그쪽이 막혔으면 그 사람이 보는 쪽에
         }
         _route = _grid!.Path(_walk, goal);
+        if (_route.Count == 0 && _grid.Outside(goal) is var near && Vector2.Distance(near, goal) < 800f) _route = _grid.Path(_walk, goal = near);      // 닿지 못하는 데에 찍힌 표식이면 닿는 쪽의 가장 가까운 자리까지
         _bound = _route.Count > 0 ? mark : null;
         _boundDoor = _route.Count > 0 && goal == mark.Scene;
         if (_boundDoor) PlayCue("Door");      // 사람이 아니라 건물 입구를 골랐다
@@ -1136,7 +1138,7 @@ internal sealed class GameWindow : IDisposable
         }
         if (monster.Sinking >= 0) return;
         var clip = Vector4.Transform(new Vector4(x, monster.Monster == 2 ? 1500 : 700, z, 1), _viewProjection);
-        if (clip.W > 1) _hud.ShipLabels.Add(((clip.X / clip.W * 0.5f + 0.5f) * _gfx.Width / UiScale, (0.5f - clip.Y / clip.W * 0.5f) * _gfx.Height / UiScale - Hud.TitleHeight, monster.Name, 1));
+        if (clip.W > 1) _hud.ShipLabels.Add(((clip.X / clip.W * 0.5f + 0.5f) * _gfx.Width / UiScale, (0.5f - clip.Y / clip.W * 0.5f) * _gfx.Height / UiScale - Hud.TitleHeight, monster.Name, 7));
     }
 
     // 부관 선장의 배가 있는 자리와 뱃머리 — 그릴 때마다 내 배 뒤의 제자리로 조금씩 따라온다
@@ -1184,9 +1186,124 @@ internal sealed class GameWindow : IDisposable
         }
     }
 
+    private (float X, float Y, float Reach)? _foeOnScreen;
+    private readonly Dictionary<int, (double Near, double Far, Mesh Mesh)> _arcMeshes = new();
+    private Mesh? _borderMesh, _glowMesh;
+    private Vortice.Direct3D11.ID3D11ShaderResourceView? _glowTexture;
+
+    // 물 위에 납작한 부채꼴(뱃머리 0 에서 axis ± half) — 띠마다 (거리, 짙기)를 이어 짙기가 스러지게 한다. 세계 좌표 1 = Terrain.Unit
+    private static void Fan(MeshBuilder into, double axis, double half, params (double Reach, float Alpha)[] bands)
+    {
+        int steps = Math.Max(6, (int)(half * 2 / 0.05));
+        for (int k = 0; k <= steps; k++)
+        {
+            double angle = axis - half + half * 2 * k / steps;
+            foreach (var (reach, alpha) in bands)
+                into.Add(new((float)(Math.Sin(angle) * reach * Terrain.Unit), 0, (float)(-Math.Cos(angle) * reach * Terrain.Unit)), Vector3.UnitY, new Vector4(1, 1, 1, alpha));
+        }
+        uint wide = (uint)bands.Length, first = (uint)into.Vertices.Count - wide * (uint)(steps + 1);
+        for (uint k = 0; k < steps; k++)
+            for (uint n = 0; n + 1 < wide; n++)
+            {
+                uint at = first + k * wide + n;
+                into.Triangle(at, at + 1, at + wide + 1);
+                into.Triangle(at, at + wide + 1, at + wide);
+            }
+    }
+
+    /// <summary>
+    /// 해전 중 내 포의 범위와 전투 경계선 — 원본 화면(사용자의 사진, w-1096)대로: 바깥 테두리만 밝고 안으로 스러지는 부채꼴.
+    /// 적이 든 쪽은 초록, 아닌 쪽은 짙은 남색(사진에서 방금 쏜 쪽도 초록이라 장전과는 상관없다고 보았다). 경계선은 뿌연 띠.
+    /// </summary>
+    private void DrawGunRange(SeaBattle battle)
+    {
+        _scene.Translucent();
+        double bearing = Math.Atan2(WorldMap.DeltaX(_voyage.ShipX, battle.Foe.X), -(battle.Foe.Y - _voyage.ShipY));
+        int foeSide = Math.Sin(bearing - _voyage.Heading) > 0 ? 1 : -1;
+        foreach (var guns in _voyage.Batteries())
+            foreach (int side in guns.Spot == 0 ? new[] { 1, -1 } : new[] { 1 })
+            {
+                int key = guns.Spot * 2 + (side > 0 ? 0 : 1);
+                if (!_arcMeshes.TryGetValue(key, out var arc) || Math.Abs(arc.Near - guns.Near) + Math.Abs(arc.Far - guns.Far) > 1e-3)
+                {
+                    arc.Mesh?.Dispose();
+                    var fan = new MeshBuilder();
+                    double span = guns.Far - guns.Near;
+                    Fan(fan, guns.Spot switch { 0 => Math.PI / 2 * side, 1 => 0, _ => Math.PI }, guns.Spot == 0 ? Voyage.SideArc : Voyage.EndArc,
+                        (guns.Near, 0.04f), (guns.Near + span * 0.6, 0.07f), (guns.Near + span * 0.85, 0.4f), (guns.Far, 1f));
+                    _arcMeshes[key] = arc = (guns.Near, guns.Far, fan.Build(_gfx));
+                }
+                bool aimed = _voyage.AimOf(guns) == 0 && (guns.Spot != 0 || side == foeSide);
+                _scene.Draw(arc.Mesh, Matrix4x4.CreateRotationY(-(float)_voyage.Heading) * Matrix4x4.CreateTranslation(0, 90, 0),
+                    aimed ? new Vector4(0.12f, 0.85f, 0.42f, 0.85f) : new Vector4(0.02f, 0.05f, 0.3f, 0.75f), baked: true, soft: true);
+            }
+        if (_borderMesh == null)
+        {
+            var ring = new MeshBuilder();
+            Fan(ring, 0, Math.PI, (Voyage.BorderRadius - 0.6, 0), (Voyage.BorderRadius - 0.1, 1), (Voyage.BorderRadius + 0.1, 1), (Voyage.BorderRadius + 0.6, 0));
+            _borderMesh = ring.Build(_gfx);
+        }
+        _scene.Draw(_borderMesh, Matrix4x4.CreateTranslation((float)(WorldMap.DeltaX(_voyage.ShipX, battle.CentreX) * Terrain.Unit), 95, (float)((battle.CentreY - _voyage.ShipY) * Terrain.Unit)), new Vector4(0.62f, 0.72f, 0.95f, 0.7f), baked: true, soft: true);
+        _scene.Opaque();
+    }
+
+    private (Vector3 Right, Vector3 Up, Vector3 Back) Facing()
+    {
+        var back = Vector3.Normalize(_eye);
+        var right = Vector3.Normalize(Vector3.Cross(Vector3.UnitY, back));
+        return (right, Vector3.Cross(back, right), back);
+    }
+
+    // 늘 카메라를 보는 둥근 빛
+    private void Glow(Vector3 at, float size, Vector4 color)
+    {
+        if (_glowMesh == null)
+        {
+            var quad = new MeshBuilder();
+            quad.Quad(new(-1, -1, 0), new(1, -1, 0), new(1, 1, 0), new(-1, 1, 0), Vector4.One);
+            _glowMesh = quad.Build(_gfx);
+            var dots = new uint[64 * 64];
+            for (int k = 0; k < dots.Length; k++)
+            {
+                float dx = (k % 64 - 31.5f) / 31.5f, dy = (k / 64 - 31.5f) / 31.5f, fade = Math.Max(0, 1 - MathF.Sqrt(dx * dx + dy * dy));
+                dots[k] = (uint)(fade * fade * 255) << 24 | 0xFFFFFF;
+            }
+            _glowTexture = Texture.FromBgra(_gfx, 64, 64, dots);
+        }
+        var (right, up, back) = Facing();
+        _scene.Draw(_glowMesh, new Matrix4x4(right.X * size, right.Y * size, right.Z * size, 0, up.X * size, up.Y * size, up.Z * size, 0, back.X, back.Y, back.Z, 0, at.X, at.Y, at.Z, 1), color, _glowTexture, baked: true, soft: true);
+    }
+
+    // 한 번의 포격 — 포구의 흰 불길과, 붉은 꼬리를 끄는 불덩이 넷이 줄지어 날아간다(원본 화면)
+    private void DrawShot(SeaShot shot, Vector3 from, Vector3 to)
+    {
+        var way = to - from;
+        var toward = way.LengthSquared() > 1 ? Vector3.Normalize(way) : Vector3.UnitX;
+        var muzzle = from + toward * 1200;
+        var side = Vector3.Normalize(Vector3.Cross(Vector3.UnitY, toward));
+        Vector3 On(float t, int k) => Vector3.Lerp(muzzle, to, t) + new Vector3(0, MathF.Sin(t * MathF.PI) * 900, 0) + side * ((k - 1.5f) * 330);
+        float flash = 1 - (float)(shot.Age / 0.55);
+        if (flash > 0)
+            for (int k = 0; k < 4; k++)
+            {
+                var mouth = muzzle + side * ((k - 1.5f) * 420);
+                Glow(mouth, 900 + (1 - flash) * 900, new Vector4(1f, 0.55f, 0.35f, flash));
+                Glow(mouth + toward * 250, 480, new Vector4(1f, 0.95f, 0.85f, flash));
+            }
+        for (int k = 0; k < 4; k++)
+        {
+            float t = (float)(shot.Age / shot.Life) * 1.3f - k * 0.1f;
+            if (t is <= 0 or > 1) continue;
+            for (int n = 13; n >= 0; n--)
+                if (t - n * 0.028f is > 0 and var past) Glow(On(past, k), 400 - n * 18, new Vector4(1f, 0.25f, 0.16f, 0.7f - n * 0.048f));
+            Glow(On(t, k), 260, new Vector4(1f, 0.92f, 0.85f, 1));
+        }
+    }
+
     /// <summary>바다의 다른 배들 — 제 자리 · 제 뱃머리로 그리고, 화면에서의 자리에 이름표를 단다.</summary>
     private void DrawSeaShips(float sway)
     {
+        _foeOnScreen = null;
         _hud.ShipLabels.Clear();
         if (_voyage.Mode != Mode.Sea) { _aideWake.Clear(); return; }
         DrawAideShips(sway);
@@ -1195,7 +1312,14 @@ internal sealed class GameWindow : IDisposable
             if (other.Monster > 0) { DrawSeaMonster(other); continue; }
             if (!_seaModels.TryGetValue(other.Ship.Model, out var model))
             {
-                if (_seaModels.Count >= 8) continue;         // 모형을 너무 많이 올리지 않는다
+                // 모형을 너무 많이 올리지 않는다 — 여덟이 차면 지금 바다에 없는 배의 것을 내린다
+                if (_seaModels.Count >= 8)
+                {
+                    int idle = _seaModels.Keys.FirstOrDefault(m => !_voyage.SeaShips.Exists(s => s.Monster == 0 && s.Ship.Model == m) && !_voyage.Aides.Any(a => a.Ship?.Ship.Model == m), -1);
+                    if (idle < 0) continue;
+                    _seaModels[idle].Dispose();
+                    _seaModels.Remove(idle);
+                }
                 try { model = new ShipModel(_gfx, other.Ship.Model); } catch (Exception) { continue; }
                 _seaModels[other.Ship.Model] = model;
             }
@@ -1208,6 +1332,11 @@ internal sealed class GameWindow : IDisposable
             model.Draw(_scene, Matrix4x4.CreateRotationZ(sinking * 0.12f) * Matrix4x4.CreateRotationX(sinking * 0.05f) * Matrix4x4.CreateRotationY(MathF.PI - (float)other.Heading)
                                * Matrix4x4.CreateTranslation(x, sway * 40f - sinking * sinking * 90f, z));
             if (other.Sinking >= 0) continue;         // 이름표는 뗀다
+            if (_voyage.Battle is { Result: null } fight && fight.Foe == other)
+            {
+                var body = Vector4.Transform(new Vector4(x, model.Radius * 0.4f, z, 1), _viewProjection);
+                if (body.W > 1) _foeOnScreen = ((body.X / body.W * 0.5f + 0.5f) * _gfx.Width, (0.5f - body.Y / body.W * 0.5f) * _gfx.Height, Math.Max(30, model.Radius * _gfx.Height / body.W * 0.8f));
+            }
             var clip = Vector4.Transform(new Vector4(x, model.Radius * 1.3f, z, 1), _viewProjection);
             if (clip.W > 1)
             {
@@ -1215,10 +1344,17 @@ internal sealed class GameWindow : IDisposable
                 // 왼쪽 위의 내구 · 선원 줄과 겹치는 이름표는 뺀다
                 bool underBar = _voyage.Battle is { Result: null } && labelY < 160 && labelX > _gfx.Width / UiScale / 2 - 400 && labelX < _gfx.Width / UiScale / 2 + 400;      // 해전 막대 밑에 깔리는 것도
                 if ((labelX > 320 || labelY > 200) && !underBar)
-                    _hud.ShipLabels.Add((labelX, labelY, _voyage.ShipLabel(other), other.Kind == 1 ? 1 : other.NationId == _voyage.NationId ? 2 : 0));
+                    _hud.ShipLabels.Add((labelX, labelY, _voyage.ShipLabel(other), _voyage.Battle is { Result: null } aim && aim.Foe == other ? 5 : other.Kind == 1 ? 1 : other.NationId == _voyage.NationId ? 2 : 0));
             }
         }
         if (_voyage.Battle is not { } battle) return;
+        if (battle.Result == null)
+        {
+            DrawGunRange(battle);
+            // 해전 중에는 내 배에도 이름표 — 머리와 방패, 나라 깃발, 이름(원본 화면)
+            var me = Vector4.Transform(new Vector4(0, _ship.Radius * 1.3f, 0, 1), _viewProjection);
+            if (me.W > 1) _hud.ShipLabels.Add(((me.X / me.W * 0.5f + 0.5f) * _gfx.Width / UiScale, (0.5f - me.Y / me.W * 0.5f) * _gfx.Height / UiScale - Hud.TitleHeight, _voyage.PlayerName, 6));
+        }
         // 해전: 날아가는 포탄(작은 쇳덩이가 포물선으로)과, 맞은 배 위로 떠오르는 피해 글
         Vector3 At(double wx, double wy, float up) => new((float)(WorldMap.DeltaX(_voyage.ShipX, wx) * Terrain.Unit), up, (float)((wy - _voyage.ShipY) * Terrain.Unit));
         if (_shotMesh == null)
@@ -1231,23 +1367,12 @@ internal sealed class GameWindow : IDisposable
             puff.Box(new Vector3(-70), new Vector3(70), Vector4.One);
             _puffMesh = puff.Build(_gfx);
         }
+        _scene.Glow();
         foreach (var shot in battle.Shots)
         {
-            float t = (float)Math.Clamp(shot.Age / shot.Life, 0, 1);
-            var along = Vector3.Lerp(At(shot.FromX, shot.FromY, 500), At(shot.ToX, shot.ToY, 500), t) + new Vector3(0, MathF.Sin(t * MathF.PI) * 700, 0);
-            // 쏜 자리의 불꽃(잠깐)과 연기(솟으며 커진다) — 쏜 배의 곁에
-            // 쏜 배의 가운데에서 표적 쪽으로 배 너비쯤 나간 자리 — 가운데에 두면 선체에 가린다
-            var from = At(shot.FromX, shot.FromY, 650); var toward = At(shot.ToX, shot.ToY, 650) - from;
-            var muzzle = from + (toward.LengthSquared() > 1 ? Vector3.Normalize(toward) : Vector3.UnitX) * 1700;
-            if (shot.Age < 0.12)
-                _scene.Draw(_puffMesh!, Matrix4x4.CreateScale(8f) * Matrix4x4.CreateTranslation(muzzle), new Vector4(1f, 0.85f, 0.35f, 1));
-            for (int k = 0; k < 3; k++)
-                _scene.Draw(_puffMesh!, Matrix4x4.CreateScale(3.5f + t * 5 + k * 0.5f) * Matrix4x4.CreateRotationY(k + t)
-                                       * Matrix4x4.CreateTranslation(muzzle + new Vector3((k - 1) * 380, 200 + t * 900 + k * 150, (k - 1) * 240)), new Vector4(0.8f, 0.8f, 0.78f, 1));
-            // 한 번의 포격을 여러 발로 — 옆으로 조금씩 벌려 그린다
-            for (int k = -2; k <= 2; k++)
-                _scene.Draw(_shotMesh, Matrix4x4.CreateTranslation(along + new Vector3(k * 260 * MathF.Cos(t * 3 + k), k * 40, k * 260 * MathF.Sin(t * 3 + k))), new Vector4(0.1f, 0.1f, 0.1f, 1));
+            DrawShot(shot, At(shot.FromX, shot.FromY, 650), At(shot.ToX, shot.ToY, 650));
         }
+        _scene.Opaque();
         // 기뢰 — 물에 반쯤 잠긴 검은 쇳덩이(원본의 모형은 못 찾았다)
         foreach (var mine in battle.Mines)
             _scene.Draw(_shotMesh, Matrix4x4.CreateScale(5f) * Matrix4x4.CreateRotationY((float)mine.X) * Matrix4x4.CreateTranslation(At(mine.X, mine.Y, 60 + MathF.Sin((float)(_voyage.Clock * 2 + mine.X)) * 25)), new Vector4(0.1f, 0.1f, 0.1f, 1));
@@ -1495,6 +1620,8 @@ internal sealed class GameWindow : IDisposable
             if (_voyage.KeeperNameHere(mark.Place) is { } name && !_keepers.Exists(k => k.Name == name))
             {
                 var spot = _grid.Nearest(mark.Place is 4 or 5 ? mark.Scene + new Vector2(230f, 60f) : mark.Scene);      // 항구 관리는 들어선 자리와 겹치지 않게 옆으로 비켜 선다
+                // 옥스포드의 문지기 표식은 담장 모서리 안쪽에 찍혀 있다 — 그대로 세우면 담장 안에 서서 「가는 길을 못 찾았다」가 된다(사용자, 2026-10-11). 걸어서 닿는 쪽에 세운다
+                if (mark.Place == Voyage.GatePlace && _voyage.City.Id == Voyage.OxfordCity) spot = _grid.Outside(spot);
                 // 길 쪽(들어선 자리 쪽)을 보고 선다
                 _keepers.Add((mark, name, spot, MathF.Atan2(_walk.X - spot.X, _walk.Y - spot.Y)));
             }
@@ -1709,6 +1836,8 @@ internal sealed class GameWindow : IDisposable
             return;
         }
         if (_voyage.Mode != Mode.Sea) return;
+        // 해전 중에 적선(또는 그 이름표)을 누르면 포격 — 원본의 조작(교관의 강의: 「공격 범위 안에 있을 때 적을 클릭하면 포격할 수 있다」)
+        if (_foeOnScreen is { } aim && Math.Abs(_mouseX - aim.X) < aim.Reach && Math.Abs(_mouseY - aim.Y) < aim.Reach) { _voyage.Fire(); return; }
         // 바다의 조타는 두 번 눌러야 듣는다(사용자, 2026-10-09: 「마우스 조타는 더블클릭 해야 조타되는거다 원클릭으로는 아니야」) — 0.45초 안에 거의 같은 자리를(사이 · 거리는 지은 값)
         long clickedAt = Environment.TickCount64;
         bool twice = clickedAt - _seaClick.At < 450 && Math.Abs(_mouseX - _seaClick.X) + Math.Abs(_mouseY - _seaClick.Y) < 16;
@@ -2089,8 +2218,12 @@ internal sealed class GameWindow : IDisposable
             case "permit": _voyage.TakePermit(); break;
             case "fleet": if (_voyage.Aides.FirstOrDefault() is { } sentAide && _voyage.FleetOffers().FirstOrDefault() is { } job) _voyage.SendFleet(sentAide, job); break;
             case "ram": _voyage.RamForTest(); break;
+            case "postgo": _voyage.PostGoForTest((int)Number()); break;      // 대본: 정해진 자리의 적선(sea-foes.json 의 번호) 앞으로
             case "foenear": _voyage.SpawnForTest((int)Number(), 1.1); break;
             case "attack": _voyage.Attack(); break;
+            case "abeam": _voyage.AbeamForTest(); break;
+            case "foeclick": if (_foeOnScreen is { } foeSpot) { (_mouseX, _mouseY, _clicked) = ((int)foeSpot.X, (int)foeSpot.Y, true); } else _voyage.Say("(시험) 적선이 화면에 없다"); break;      // 대본: 적선을 누른다
+            case "fire": _voyage.Fire(); break;      // 대본: 스페이스와 같다
             case "tactic": _voyage.SetTactic((int)Number()); break;
             case "retreat": _voyage.Retreat(); break;
             case "flee": _voyage.Flee(); break;

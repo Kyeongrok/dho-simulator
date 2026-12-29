@@ -171,6 +171,8 @@ internal sealed partial class Voyage
     // 조타 기록 — 키를 꺾은 자리와 그때 잡은 침로(사용자, 2026-10-09). 많아야 600개(지은 값), 넘으면 오래된 것부터 버린다
     private readonly List<(double X, double Y, double Heading, int Day)> _turnMarks = [];
     private bool _steerHeld;
+    /// <summary>Ctrl 을 누른 채 조타하는가 — 한 번에 꺾는 각이 두 배가 된다(사용자, 2026-10-11: 「5도라면 10도」). 창이 틱마다 넣는다.</summary>
+    public bool SteerDouble;
     private double _steerRepeat;
     public IReadOnlyList<(double X, double Y, double Heading, int Day)> TurnMarks => _turnMarks;
     /// <summary>지금 조타 기록을 항로로 저장한다 — 이름은 첫 점의 해역 → 끝 점의 해역(같은 이름이 있으면 번호를 붙인다).</summary>
@@ -1173,7 +1175,7 @@ if (Dialog != Dialog.Trade && _sheetsMarked.Count > 0) _sheetsMarked.Clear();   
         {
             if (!_steerHeld || Clock >= _steerRepeat)
             {
-                TargetHeading = Normalize(TargetHeading + Math.Sign(steer) * Settings.SteerStep * Math.PI / 180);
+                TargetHeading = Normalize(TargetHeading + Math.Sign(steer) * Settings.SteerStep * (SteerDouble ? 2 : 1) * Math.PI / 180);
                 _steerRepeat = Clock + (_steerHeld ? 0.25 : 0.5);
             }
         }

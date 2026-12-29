@@ -370,6 +370,28 @@ public sealed class TownGrid
     }
 
     /// <summary>
+    /// 걸어서 닿는 데 가운데 그 자리에서 가장 가까운 설 자리(둘레도 닿는 칸). 이미 닿는 자리면 그대로 —
+    /// 표식이 담장 안쪽에 찍힌 시설(옥스포드의 문지기)에서 사람을 담장 바깥에 세우고 거기까지 길을 내는 데 쓴다. <see cref="Seal"/> 뒤에 부른다.
+    /// </summary>
+    public Vector2 Outside(Vector2 spot)
+    {
+        if (_reached == null) return spot;
+        bool Got(float x, float z) => Inside(x, z) && _reached[(int)(z / Fine) * _fineWidth + (int)(x / Fine)];
+        bool Roomy(Vector2 p) => Got(p.X, p.Y) && Got(p.X + 150, p.Y) && Got(p.X - 150, p.Y) && Got(p.X, p.Y + 150) && Got(p.X, p.Y - 150);
+        if (Roomy(spot)) return spot;
+        Vector2? best = null;
+        float nearest = float.MaxValue;
+        for (int cell = 0; cell < _reached.Length; cell++)
+        {
+            if (!_reached[cell]) continue;
+            var p = new Vector2((cell % _fineWidth + 0.5f) * Fine, (cell / _fineWidth + 0.5f) * Fine);
+            float d = Vector2.DistanceSquared(p, spot);
+            if (d < nearest && Roomy(p)) (best, nearest) = (p, d);
+        }
+        return best ?? spot;
+    }
+
+    /// <summary>
     /// 걸어서는 못 닿지만 바닥은 있는 가장 큰 자리(계산대 안쪽 같은 곳)의 가운데와, 거기서 가장 가까운 닿는 자리.
     /// <see cref="Seal"/> 뒤에 부른다. 그런 자리가 없으면 null.
     /// </summary>

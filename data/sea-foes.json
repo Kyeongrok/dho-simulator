@@ -1,0 +1,7 @@
+[
+  { "Id": 1, "Name": "풋내기 해적 페드로", "Ship": "경 캐러벨", "X": 15755, "Y": 3222, "Durability": 0, "Crew": 0, "Guns": 0 },
+  { "Id": 2, "Name": "해협의 갈고리 하산", "Ship": "전투용 캐러벨", "X": 16040, "Y": 3318, "Durability": 0, "Crew": 0, "Guns": 0 },
+  { "Id": 3, "Name": "바르바리의 유수프", "Ship": "강습용 갤리", "X": 16320, "Y": 3158, "Durability": 0, "Crew": 0, "Guns": 0 },
+  { "Id": 4, "Name": "튀니스의 붉은 매", "Ship": "무장 지벡", "X": 420, "Y": 3215, "Durability": 0, "Crew": 0, "Guns": 0 },
+  { "Id": 5, "Name": "이오니아의 폭군 레오네", "Ship": "베네치안 갤리스", "X": 800, "Y": 3174, "Durability": 0, "Crew": 0, "Guns": 0 }
+]

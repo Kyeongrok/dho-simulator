@@ -159,21 +159,6 @@ internal sealed partial class Voyage
     public double PartLuck => 1 - Math.Min(0.5, Parts.Where(p => p.Slot == 2).Sum(p => p.A) * 0.03);
     /// <summary>선수상의 「피로 경감」이 줄여 주는 피로 배율.</summary>
     public double PartFatigue => 1 - Math.Min(0.4, Parts.Where(p => p.Slot == 2).Sum(p => p.B) * 0.03);
-    /// <summary>
-    /// 단 대포의 「장전 속도」(클라이언트 대포 표의 값 1 ~ 9, gvdb 글 「装填速度」 — 클수록 빠르다)가 장전 시간에 곱하는 배율: 문 수로 고른 평균이 4(가장 흔한 값)면 1,
-    /// 하나 높을 때마다 5% 짧다(곱은 지은 값 — 수 1 이 몇 초인지는 자료가 없다). 탄속 · 폭발 범위는 아직 안 쓴다.
-    /// </summary>
-    public double CannonReload
-    {
-        get
-        {
-            var guns = Parts.Where(p => p.Slot == 4 && p.Reload > 0).ToList();
-            if (guns.Count == 0) return 1;
-            double mean = guns.Sum(p => (double)p.Reload * p.A) / Math.Max(1, guns.Sum(p => p.A));
-            return Math.Clamp(1 - (mean - 4) * 0.05, 0.7, 1.2);
-        }
-    }
-
     // ── 선수상의 쓰는 효과(gvdb 「使用時効果」 35개) — 재해를 푸는 것만 잇는다: 일본어 글 → 이 게임의 재해 번호(data\disasters.json).
     // 크라켄 격퇴 · 주술 · 피로 회복 · 충성도 상승 · 외과의술 · 구조 · 회피 따위는 받을 자리가 없어 안 잇는다.
     // 원본에서 얼마 만에 다시 쓰는지는 자료가 없다 — 바다에서 하루에 한 번(지은 값)
@@ -229,7 +214,7 @@ internal sealed partial class Voyage
     public bool DodgeAllForTest { get; set; }
     /// <summary>대본용 — 부품이 주는 배율들과 이번 실행에서 빗나간 적 포격 수.</summary>
     public void PartsReportForTest() =>
-        Say($"(시험) 장전 배율 {CannonReload:0.00} · 포탄 회피 {PartDodge:P0} · 재해 {PartLuck:0.00} · 피로 {PartFatigue:0.00} · 빗나간 적 포격 {_dodged}번 · 내구 {Durability:0}/{Stats.Durability}");
+        Say($"(시험) 장전 {string.Join(" · ", Batteries().Select(g => $"{CannonSpots[g.Spot]} {Math.Ceiling(GaugeNeed / g.Fill):0}틱"))} · 포탄 회피 {PartDodge:P0} · 재해 {PartLuck:0.00} · 피로 {PartFatigue:0.00} · 빗나간 적 포격 {_dodged}번 · 내구 {Durability:0}/{Stats.Durability}");
 
     /// <summary>선수상의 「포탄 회피」 — 적의 한 번 포격이 빗나갈 확률.</summary>
     public double PartDodge => DodgeAllForTest ? 1 : Math.Min(0.3, Parts.Where(p => p.Slot == 2).Sum(p => p.D) * 0.02);

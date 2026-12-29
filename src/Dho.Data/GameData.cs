@@ -525,6 +525,22 @@ public sealed class JobFact
     public long Cost { get; set; }
 }
 
+/// <summary>바다의 정해진 자리에 늘 있는 적선 하나(<c>sea-foes.json</c>, 모두 지은 값). 이쪽이 먼저 덤빌 때까지 제 자리 둘레를 돈다.</summary>
+public sealed class SeaFoeData
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = "";
+    /// <summary>배 종류의 이름(클라이언트 배 표).</summary>
+    public string Ship { get; set; } = "";
+    /// <summary>맴도는 자리의 한가운데(세계 좌표, 바다여야 한다).</summary>
+    public int X { get; set; }
+    public int Y { get; set; }
+    /// <summary>내구 · 선원 · 포문 — 0 이면 그 배의 본디 능력치.</summary>
+    public int Durability { get; set; }
+    public int Crew { get; set; }
+    public int Guns { get; set; }
+}
+
 /// <summary>
 /// 한 해역의 바다 — 방향은 나침반 각도(0 북 · 90 동)이고 「불어 가는 쪽 / 흘러가는 쪽」이다. 모두 지은 값.
 /// </summary>
@@ -1095,6 +1111,8 @@ public sealed class GameData
     public bool WikiRequested(string kind, int id) => WikiRequests.Exists(r => r.Kind == kind && r.Id == id && r.Done == "");
     /// <summary>해역마다의 바람 · 해류 · 날씨 — <c>sea-climates.json</c>(지은 값, <c>tools\gvo\climate.py</c> 가 기본값을 만든다).</summary>
     public List<SeaClimate> SeaClimates { get; set; } = [];
+    /// <summary>정해진 자리의 적선들 — <c>sea-foes.json</c>.</summary>
+    public List<SeaFoeData> SeaFoes { get; set; } = [];
     public List<SupplyData> Supplies { get; set; } = [];
     public List<SkillRuleData> SkillRules { get; set; } = [];
     public List<SkillData> Skills { get; set; } = [];
@@ -1534,6 +1552,8 @@ public sealed class GameData
         foreach (var (gearId, boosts) in Read<Dictionary<int, Dictionary<int, int>>>(Path.Combine(extracted, "gear-boosts.json")) ?? []) data.GearBoosts[gearId] = boosts;
         // 손으로 적어 넣은 것(위키에서 못 뽑은 장비 — 사용자의 기억 따위)이 뽑은 것을 덮는다. 도구가 extracted 의 파일을 새로 써도 남는다
         foreach (var (gearId, boosts) in Read<Dictionary<int, Dictionary<int, int>>>(Path.Combine(directory, "gear-boosts.json")) ?? []) data.GearBoosts[gearId] = boosts;
+        // dhoguide.kr 장비품 목록에서 뽑은 것 — 위의 어느 자료에도 없는 장비에만 넣는다(tools\gvo\dhoguide_equipment.py, 2026-10-11)
+        foreach (var (gearId, boosts) in Read<Dictionary<int, Dictionary<int, int>>>(Path.Combine(extracted, "gear-boosts-dhoguide.json")) ?? []) data.GearBoosts.TryAdd(gearId, boosts);
         data.GearModels = Read<List<GearModel>>(Path.Combine(extracted, "gear-models.json")) ?? [];
         data.Gear = Read<List<GearItem>>(Path.Combine(extracted, "gear-items.json")) ?? [];
         data.MaterialItems = Read<Dictionary<int, int>>(Path.Combine(extracted, "material-items.json")) ?? [];
@@ -1617,6 +1637,7 @@ public sealed class GameData
         data.Routes = Read<List<SavedRoute>>(Path.Combine(directory, "routes.json")) ?? [];
         data.Nanban = Read<NanbanBook>(Path.Combine(directory, "nanban.json")) ?? new NanbanBook();
         data.SeaClimates = Read<List<SeaClimate>>(Path.Combine(directory, "sea-climates.json")) ?? [];
+        data.SeaFoes = Read<List<SeaFoeData>>(Path.Combine(directory, "sea-foes.json")) ?? [];
         data.Supplies = Read<List<SupplyData>>(Path.Combine(directory, "supplies.json")) ?? [];
         data.SkillRules = Read<List<SkillRuleData>>(Path.Combine(directory, "skill-rules.json")) ?? [];
         data.Markets = Read<List<MarketData>>(Path.Combine(directory, "markets.json")) ?? [];
@@ -1669,6 +1690,7 @@ public sealed class GameData
         Write(Path.Combine(Directory, "recipes.json"), RecipeRules.Where(r => !r.FromSite).ToList());
         Write(Path.Combine(Directory, "disasters.json"), Disasters);
         Write(Path.Combine(Directory, "sea-climates.json"), SeaClimates);
+        Write(Path.Combine(Directory, "sea-foes.json"), SeaFoes);
         Write(Path.Combine(Directory, "supplies.json"), Supplies);
         Write(Path.Combine(Directory, "skill-rules.json"), SkillRules);
         Write(Path.Combine(Directory, "start.json"), Start);

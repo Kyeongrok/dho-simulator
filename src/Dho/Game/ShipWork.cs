@@ -626,7 +626,7 @@ internal sealed partial class Voyage
         "Tow" => "예항할 때 느려지지 않는다",
         "Lifeboat" => $"졌을 때 잃는 돈 −{skill.Amount * 100:0}%",
         "Shot" => $"포격 +{skill.Amount * 100:0}%",
-        "Reload" => $"장전 −{skill.Amount * 100:0}%",
+        "Reload" => "장전 게이지 틱마다 +1",
         "ShotArmor" => $"받는 포격 −{skill.Amount * 100:0}%",
         "Ram" => $"충각 +{skill.Amount * 100:0}%",
         "Melee" => $"백병전 +{skill.Amount * 100:0}%",

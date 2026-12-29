@@ -25,6 +25,7 @@ data/extracted/*
 !data/extracted/recipe-books.json
 !data/extracted/market-facts.json
 !data/extracted/gear-boosts-gvdb.json
+!data/extracted/gear-boosts-dhoguide.json
 !data/extracted/specialties.json
 !data/extracted/conversions.json
 !data/extracted/ship-parts-gvdb.json

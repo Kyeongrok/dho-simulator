@@ -22,6 +22,8 @@ internal sealed class SeaShip
     /// <summary>가라앉기 시작한 뒤 흐른 초 — 0 보다 작으면 떠 있다. 가라앉는 모습을 그리는 데 쓴다.</summary>
     public double Sinking = -1;
     public double TurnIn;
+    /// <summary>정해진 자리의 적선이면 그 자료 — 먼저 덤비지 않고 제 자리 둘레를 돈다.</summary>
+    public SeaFoeData? Post;
 }
 
 /// <summary>날아가는 포탄 한 발(세계 좌표) — 그리는 데만 쓴다.</summary>
@@ -46,7 +48,12 @@ internal sealed class SeaBattle
     /// <summary>끝났으면 그 까닭 글(이겼다 · 달아났다).</summary>
     public string? Result;
     /// <summary>다시 쏠 수 있을 때까지 남은 초.</summary>
-    public double MyReload, FoeReload;
+    public double FoeReload;
+    /// <summary>이쪽 포대(선측 · 선수 · 선미)의 장전 게이지와, 다음 틱까지 남은 초.</summary>
+    public readonly double[] Gauge = new double[3];
+    public double TickIn;
+    /// <summary>전투 경계선의 한가운데 — 어느 쪽이든 이 둘레를 벗어나면 싸움이 끝난다.</summary>
+    public double CentreX, CentreY;
     /// <summary>백병전 중 — 두 배가 붙어 선원끼리 싸운다.</summary>
     public bool Boarding;
     public double MeleeIn, RamIn;
@@ -74,7 +81,7 @@ internal sealed class SeaBattle
 
 /// <summary>
 /// 바다의 다른 배와 해전. 해전은 바다 위에서 그대로 벌어진다 — 배를 몰아 옆구리(현측)를 적에게 돌리고,
-/// 사정 안에 들면 포를 쏜다(스페이스). 적의 뱃머리나 꼬리 쪽에서 쏘면 더 아프다(관통). 가까이 붙으면 백병전을 건다.
+/// 포의 범위 안에 들고 장전이 끝나면 쏜다(적선을 누르거나 스페이스). 적의 선수 · 선미를 맞히면 크리티컬이다. 가까이 붙으면 백병전을 건다.
 /// 원본의 짜임(현측포 · 사정 · 장전 · 백병전)을 흉내 낸 것이고, 배가 나타나는 잦기 · 피해 · 장전 시간 · 전리품 · 경험의 수는 모두 지은 것이다.
 /// 이쪽은 단 대포(부품)의 문 수와 관통력으로 쏘고, 다른 배는 포문 수만큼 팰콘포를 실은 것으로 친다.
 /// </summary>
@@ -97,12 +104,13 @@ internal sealed partial class Voyage
         UpdateInfamy();
         // 진 배는 여섯 초에 걸쳐 가라앉은 뒤 사라진다
         foreach (var sunk in SeaShips.Where(s => s.Sinking >= 0)) sunk.Sinking += dt;
-        SeaShips.RemoveAll(s => Distance(s) > SeaShipSight || s.Sinking > 6);
+        SeaShips.RemoveAll(s => Distance(s) > (s.Post != null ? PostSight + PostRoam + 4 : SeaShipSight) && s != Battle?.Foe || s.Sinking > 6);
+        PlacePosts();
         _seaShipIn -= dt;
         if (_seaShipIn <= 0)
         {
             _seaShipIn = 15 + _random.NextDouble() * 25;
-            if (SeaShips.Count < 3) SpawnSeaShip();
+            if (SeaShips.Count(s => s.Post == null) < 3) SpawnSeaShip();
         }
         // 해사 의뢰의 토벌 대상 — 네 초마다 살핀다(앞의 대상을 가라앉힌 뒤 다음 것이 나오기까지의 틈, 지은 값)
         if ((_seaQuestIn -= dt) <= 0) { _seaQuestIn = 4; SeaQuestTick(); }
@@ -153,6 +161,9 @@ internal sealed partial class Voyage
                 double side = Normalize(toMe + (Normalize(ship.Heading - toMe) < Math.PI ? Math.PI / 2 : -Math.PI / 2));
                 // 상선은 싸우지 않고 달아난다(쫓기면서 꼬리 쪽 포만 가끔 맞는다). 해적 · 군함도 내구가 3할 아래로 떨어지면 달아난다
                 bool flees = ship.Kind == 0 || (ship.Monster == 0 && ship.Durability < ship.MaxDurability * 0.3);
+                // 달아나는 배가 아니면 경계선 가까이에서 안쪽으로 돈다
+                if (!flees && ship.Monster == 0 && FromCentre(Battle!, ship.X, ship.Y) > BorderRadius - 4)
+                    toMe = side = Normalize(Math.Atan2(WorldMap.DeltaX(ship.X, Battle!.CentreX), -(Battle.CentreY - ship.Y)));
                 ship.Heading = Turned(ship.Heading, flees ? Normalize(toMe + Math.PI) : ship.Monster > 0 || far > FoeRange * 0.8 ? toMe : side, (ship.Monster > 0 ? 1.2 : 0.45) * dt);
             }
             else if (ship.Hunting) ship.Heading = Turned(ship.Heading, Normalize(Math.Atan2(dx, -dy)), 0.5 * dt);
@@ -160,6 +171,12 @@ internal sealed partial class Voyage
             {
                 ship.TurnIn = 8 + _random.NextDouble() * 14;
                 ship.Heading = Normalize(ship.Heading + (_random.NextDouble() - 0.5) * 0.9);
+            }
+            // 정해진 자리의 적선은 제 자리에서 멀어지면 돌아온다
+            if (!fighting && ship.Post is { } post)
+            {
+                double hx = WorldMap.DeltaX(ship.X, post.X), hy = post.Y - ship.Y;
+                if (hx * hx + hy * hy > PostRoam * PostRoam) ship.Heading = Turned(ship.Heading, Normalize(Math.Atan2(hx, -hy)), 0.8 * dt);
             }
             // 괴물은 배 곁(한 척 길이쯤)에서 멈춰 맴돈다 — 더 붙으면 배에 가려 안 보인다
             double wanted = fighting && Battle!.Boarding || (ship.Monster > 0 && far < 1.0) ? 0 : ship.Hunting || fighting ? ship.Cruise * 1.25 : ship.Cruise;
@@ -194,7 +211,34 @@ internal sealed partial class Voyage
     /// 「감시」 스킬(스킬 설명: 「멀리 있는 배의 선장이름을 알게 된다」)이 랭크마다 그 거리를 1.5 늘린다. 거리는 지은 값.
     /// </summary>
     public string ShipLabel(SeaShip ship) =>
-        ship.Monster > 0 || Distance(ship) <= 6 + Bonus("Lookout") || Battle?.Foe == ship ? $"{SeaShipKinds[ship.Kind]} {ship.Name}" : SeaShipKinds[ship.Kind];
+        ship.Monster > 0 || ship.Post != null || Distance(ship) <= 6 + Bonus("Lookout") || Battle?.Foe == ship ? ship.Kind == 1 ? ship.Name : $"{SeaShipKinds[ship.Kind]} {ship.Name}" : SeaShipKinds[ship.Kind];
+
+    // ── 정해진 자리의 적선(sea-foes.json) — 이름 · 자리 · 배는 모두 지은 것 ──
+    private const double PostSight = 21, PostRoam = 5, PostBackSeconds = 180;      // 보이기 시작하는 거리 · 맴도는 반지름 · 가라앉은 뒤 다시 나타나기까지(지은 값)
+    private readonly Dictionary<int, double> _postBack = new();      // 가라앉힌 적선이 다시 나타나는 때(Clock) — 저장하지 않는다
+
+    /// <summary>지금 제 자리에 있는(가라앉히지 않은) 적선들 — 지도에 표시한다.</summary>
+    public IEnumerable<SeaFoeData> PostedFoes => Data.SeaFoes.Where(f => Clock >= _postBack.GetValueOrDefault(f.Id));
+
+    // 가까이 온 자리의 적선을 띄운다
+    private void PlacePosts()
+    {
+        foreach (var post in PostedFoes)
+        {
+            double dx = WorldMap.DeltaX(ShipX, post.X), dy = post.Y - ShipY;
+            if (dx * dx + dy * dy > PostSight * PostSight || SeaShips.Exists(s => s.Post == post) || Map.IsLand(post.X, post.Y)) continue;
+            if (Data.Ships.Find(s => s.Name == post.Ship) is not { Model: > 0 } hull) continue;
+            var stats = ShipStats.Of(hull, Settings.Ships);
+            int life = post.Durability > 0 ? post.Durability : stats.Durability, crew = post.Crew > 0 ? post.Crew : (int)Math.Ceiling(stats.MaxCrew * 0.85);
+            SeaShips.Add(new SeaShip
+            {
+                Ship = hull, Kind = 1, Name = post.Name, Post = post, Fooled = true,      // Fooled: 먼저 덤비지 않는다
+                X = WorldMap.WrapX(post.X), Y = post.Y, Heading = _random.NextDouble() * Math.Tau, Cruise = stats.Knots * 0.4,
+                Durability = life, MaxDurability = life, Crew = crew, MaxCrew = Math.Max(crew, stats.MaxCrew),
+                Guns = post.Guns > 0 ? post.Guns : stats.Guns, Armor = stats.Armor, TurnIn = 6,
+            });
+        }
+    }
 
     // 항구 모형은 지도 칸으로는 바다인 자리까지 덮는다 — 다른 배는 항구에서 이만큼 떨어져 다닌다(이미 안에 있으면 나가는 쪽으로만 간다)
     private const double PortKeepOff = 4;
@@ -257,6 +301,21 @@ internal sealed partial class Voyage
         Say($"(시험) 「{research.Name}」을 잡고 선원 10 명을 잃은 것으로 둔 뒤 기뢰를 놓았다 (구조 효과 {Bonus("Rescue"):0.00})");
     }
     public void StudyReportForTest() => Say($"(시험) 연구 진행: {(Studying == null ? "연구 없음(끝났거나 안 잡음)" : Studying.Name)} — {string.Join(" · ", StudyProgress.Select(p => $"{p.Key} {p.Value}"))}");
+
+    /// <summary>대본용: 정해진 자리의 적선 앞으로 옮긴다.</summary>
+    public void PostGoForTest(int id)
+    {
+        if (Data.SeaFoes.Find(f => f.Id == id) is not { } post) { Say($"(시험) {id}번 적선이 없다"); return; }
+        Teleport(post.X, post.Y + 3);
+        Say($"(시험) 「{post.Name}」 앞 — 자리가 {(Map.IsLand(post.X, post.Y) ? "뭍" : "바다")} · 배 {(Data.Ships.Exists(s => s.Name == post.Ship) ? "있음" : "없음")} · 내 포 {GunsFitted}문");
+    }
+
+    /// <summary>대본용: 싸우는 적에게 옆구리를 돌린다 — 선측포의 범위 안에 두려고.</summary>
+    public void AbeamForTest()
+    {
+        if (Battle is not { } battle) return;
+        Heading = TargetHeading = Normalize(Math.Atan2(WorldMap.DeltaX(ShipX, battle.Foe.X), -(battle.Foe.Y - ShipY)) - Math.PI / 2);
+    }
 
     /// <summary>대본용: 뱃머리를 싸우는 적에게 돌리고 8노트로 민다 — 충각을 시험한다.</summary>
     public void RamForTest()
@@ -342,10 +401,12 @@ internal sealed partial class Voyage
 
     private void StartBattle(SeaShip foe, bool mine)
     {
-        Battle = new SeaBattle { Foe = foe, MyReload = 1.5, FoeReload = 3, CrewAtStart = Crew };
+        Battle = new SeaBattle { Foe = foe, FoeReload = 3, CrewAtStart = Crew, TickIn = BattleTick, CentreX = WorldMap.WrapX(ShipX + WorldMap.DeltaX(ShipX, foe.X) / 2), CentreY = (ShipY + foe.Y) / 2 };
+        Array.Fill(Battle.Gauge, GaugeFull);      // 포는 미리 재어 두고 싸움에 든다(지은 것)
         Battle.Log.Add(foe.Monster > 0 ? $"{foe.Name}이(가) 배를 덮쳤다!" : Fill(mine ? Text(20012, "%s와 교전에 들어갑니다!") : Text(20014, "%s의 강습입니다!"), $"{SeaShipKinds[foe.Kind]} 「{foe.Name}」({foe.Ship.Name})"));      // 원본의 글(화면 글 20012 · 20014)
         Say(Battle.Log[0]);
-        Say("해전 — 옆구리를 적에게 돌리고 스페이스로 포를 쏜다. 붙으면 백병전을 건다.");
+        Say("해전 — 적을 포의 범위 안에 두고, 장전되면 적선을 누르거나 스페이스로 쏜다. 붙으면 백병전을 건다.");
+        if (GunsFitted <= 0) Say("단 대포가 없어 포격은 못 한다 — 백병전을 걸거나, 조선소에서 대포를 달고 온다.");
         Cues.Enqueue("Alarm");
     }
 
@@ -370,10 +431,70 @@ internal sealed partial class Voyage
         return string.Concat(text.Where(c => c >= ' '));
     }
 
-    private const double ReloadSeconds = 6, FoeReloadSeconds = 7, FoeRange = 5, BoardReach = 1.6, EscapeReach = 20;      // 화면에 아직 보이는 배가 「도망쳤다」가 되지 않게 시야(22) 바로 안쪽
+    private const double FoeReloadSeconds = 7, FoeRange = 5, BoardReach = 1.6;      // 적은 팰콘포(장전 속도 6)에 포술 5 로 친다 — 원본 식으로 7틱
+    /// <summary>전투 경계선의 반지름 — 원본에서도 싸움이 붙으면 둘레에 경계선이 생기고, 넘으면 퇴각이다(교관의 강의). 크기는 지은 값.</summary>
+    public const double BorderRadius = 16;
 
-    /// <summary>이쪽 포의 사정(세계 좌표) — 단 대포의 사정거리 평균(360 이 5쯤).</summary>
-    public double GunRange => Parts.Where(p => p.Slot == 4).Sum(p => p.A) is > 0 and var guns ? Parts.Where(p => p.Slot == 4).Sum(p => p.A * p.C) / (double)guns / 72 * (1 + Bonus("Range")) : 0;      // 탄도학이 사정을 늘린다
+    // ── 원본의 포격(분석 88) ──
+    // 장전: 게이지 100 을 틱마다 채운다. 한 틱에 차는 양 = int(3.5 + 대포의 장전 속도 × 1.5 + 포술 랭크 × 0.5) — 이용자들이 밝힌 식(인벤 · 나무위키).
+    // 대포의 장전 속도는 클라이언트 대포 표의 값. 속사는 채울 양을 (랭크 + 10) 줄이고, 강화포문은 틱마다 +1, 집중장전은 × 1.5.
+    // 게이지가 다 차면(빨강) 쏠 수 있고, 더 기다려 진한 빨강으로 깜빡일 때 쏘면 피해 +20%.
+    // 한 틱이 몇 초인지 · 언제부터 깜빡이는지는 자료가 없다 — 1초 · 다 찬 뒤 두 틱은 지은 값
+    public const double BattleTick = 1, GaugeFull = 100, PrimedTicks = 2;
+
+    /// <summary>한 자리(0 선측 · 1 선수 · 2 선미)의 포대 — 문 수, 관통력, 가장 먼 · 가까운 사정(세계 좌표), 탄, 틱마다 차는 게이지.</summary>
+    public sealed record Battery(int Spot, int Guns, double Pierce, double Far, double Near, int Ammo, int Fill);
+
+    /// <summary>쏘는 데 드는 게이지 — 속사가 줄인다.</summary>
+    public double GaugeNeed => GaugeFull - (RankByName("속사") is > 0 and var rapid ? Math.Min(60, rapid + 10) : 0);
+
+    private int GaugeFill(double reload) =>
+        Math.Max(1, (int)(((int)(3.5 + reload * 1.5 + RankByName("포술") * 0.5) + (Option("Reload") > 0 ? 1 : 0)) * (Sail == 0 ? 1 + Option("FurledReload") : 1)));
+
+    /// <summary>단 대포로 이루어진 포대들. 문 수는 배의 포문 수를 넘지 않게 고루 줄인다.</summary>
+    public List<Battery> Batteries()
+    {
+        var all = new List<Battery>();
+        int fitted = Parts.Where(p => p.Slot == 4).Sum(p => p.A);
+        if (fitted <= 0 || GunsFitted <= 0) return all;
+        double share = GunsFitted / (double)fitted;
+        foreach (var guns in Parts.Where(p => p.Slot == 4 && p.A > 0).GroupBy(SpotOf).OrderBy(g => g.Key))
+        {
+            double count = guns.Sum(p => p.A);
+            // 사정거리 360 이 세계 좌표 5(지은 비율). 탄도학이 늘린다
+            double far = guns.Sum(p => p.A * p.C) / count / 72 * (1 + Bonus("Range"));
+            all.Add(new Battery(guns.Key, Math.Max(1, (int)Math.Round(count * share)), guns.Sum(p => p.A * (p.B + ForgedOf(p.Id, 0))) / count, far,
+                // 포탄은 포물선으로 날아 너무 가까우면 못 맞힌다 — 수평사격을 익히면 바로 앞도 쏜다(교관의 강의). 가까운 쪽 끝이 사정의 3할인 것은 지은 값
+                RankByName("수평사격") > 0 ? 0 : far * 0.3,
+                guns.GroupBy(p => p.D / 10).OrderByDescending(g => g.Sum(p => p.A)).First().Key,
+                GaugeFill(guns.Sum(p => p.A * (double)(p.Reload > 0 ? p.Reload : 3)) / count)));
+        }
+        return all;
+    }
+
+    // 포가 바라보는 쪽 — 선측은 좌우 ±55°, 선수 · 선미는 앞뒤 ±35°(각은 지은 값)
+    public const double SideArc = 55 * Math.PI / 180, EndArc = 35 * Math.PI / 180;
+
+    /// <summary>이 포대의 범위 안에 적선이 있는가 — 0 있다, 1 너무 가깝다, 2 사정 밖, 3 포가 그쪽을 안 본다.</summary>
+    public int AimOf(Battery guns)
+    {
+        if (Battle is not { } battle) return 2;
+        var foe = battle.Foe;
+        double far = Distance(foe);
+        if (far > guns.Far) return 2;
+        // 배에 들러붙은 괴물은 어느 쪽에서든 쏜다 — 옆구리를 맞추라고 하면 닻을 내린 배는 손을 못 쓴다
+        if (foe.Monster > 0) return 0;
+        double off = Math.Abs(Math.IEEERemainder(Math.Atan2(WorldMap.DeltaX(ShipX, foe.X), -(foe.Y - ShipY)) - Heading, Math.Tau));
+        bool faces = guns.Spot switch { 0 => Math.Abs(off - Math.PI / 2) <= SideArc, 1 => off <= EndArc, _ => Math.PI - off <= EndArc };
+        return !faces ? 3 : far < guns.Near ? 1 : 0;
+    }
+
+    public bool Loaded(Battery guns) => Battle is { } battle && battle.Gauge[guns.Spot] >= GaugeNeed;
+    /// <summary>진한 빨강으로 깜빡이는 때 — 쏘면 피해 +20%.</summary>
+    public bool Primed(Battery guns) => Battle is { } battle && battle.Gauge[guns.Spot] >= GaugeNeed + guns.Fill * PrimedTicks;
+
+    /// <summary>이쪽 포의 가장 먼 사정(세계 좌표).</summary>
+    public double GunRange => Batteries() is { Count: > 0 } all ? all.Max(g => g.Far) : 0;
 
     // 한 번의 포격이 주는 피해 — 포문 수에 비례하고 장갑이 깎는다(지은 식)
     private double Salvo(int guns, int armor) => guns * (6 + _random.NextDouble() * 5) / (1 + armor / 25.0);
@@ -390,15 +511,14 @@ internal sealed partial class Voyage
         if (Battle is not { Result: null } battle) return "싸움이 없다";
         if (battle.Boarding) return "백병전 중이다";
         if (GunsFitted <= 0) return "단 대포가 없다";
-        if (battle.MyReload > 0) return "장전 중";
-        var foe = battle.Foe;
-        if (Distance(foe) > GunRange) return "사정 밖";
-        double bearing = Math.Atan2(WorldMap.DeltaX(ShipX, foe.X), -(foe.Y - ShipY));
-        // 배에 들러붙은 괴물은 어느 쪽에서든 쏜다 — 옆구리를 맞추라고 하면 닻을 내린 배는 손을 못 쓴다
-        return foe.Monster > 0 || Broadside(Heading, bearing) ? null : "옆구리를 적에게 돌려야 한다";
+        // 장전이 끝났고 적이 그 포의 범위 안에 있어야 한다 — 포대 가운데 하나라도 되면 쏠 수 있다
+        var all = Batteries();
+        if (all.Exists(g => Loaded(g) && AimOf(g) == 0)) return null;
+        if (all.Exists(g => AimOf(g) == 0)) return "장전 중";
+        return all.Min(AimOf) switch { 1 => "너무 가깝다", 2 when all.TrueForAll(g => AimOf(g) == 2) => "사정 밖", _ => "적이 포의 범위 밖이다" };
     }
 
-    /// <summary>포를 쏜다(스페이스) — 옆구리가 적을 보고 사정 안이어야 한다.</summary>
+    /// <summary>포를 쏜다(적선을 누르거나 스페이스) — 장전이 끝났고 적이 범위 안에 든 포대가 모두 쏜다.</summary>
     public void Fire()
     {
         if (Battle is not { Result: null } battle) return;
@@ -407,18 +527,31 @@ internal sealed partial class Voyage
             if (why != "장전 중") Cues.Enqueue("Error");
             return;
         }
+        foreach (var guns in Batteries().Where(g => Loaded(g) && AimOf(g) == 0)) FireBattery(battle, guns);
+        TrainEffect("Gunnery", 15); TrainEffect("Shot", 15); TrainEffect("Reload", 8); TrainEffect("Range", 8); TrainEffect("Rake", 10);
+        Studied("Shot");
+        Studied(Distance(battle.Foe) > GunRange * 0.6 ? "FarShot" : Distance(battle.Foe) < GunRange * 0.35 ? "NearShot" : "");
+        Cues.Enqueue("Cannon");
+        CheckBattleEnd(battle);
+    }
+
+    private void FireBattery(SeaBattle battle, Battery guns)
+    {
         var foe = battle.Foe;
         double bearing = Math.Atan2(WorldMap.DeltaX(ShipX, foe.X), -(foe.Y - ShipY));
-        bool rake = foe.Monster == 0 && Raking(foe.Heading, bearing);      // 괴물에게는 관통이 없다
-        // 탄의 갈래(가장 많이 실은 대포의 것): 포도탄은 선원을, 사슬탄은 돛을(느려진다), 철갑탄 · 철갑 유탄은 장갑을 뚫고, 중량포탄은 더 아프다.
+        // 적이 선수 · 선미를 이쪽으로 향했을 때 맞히면 크리티컬(교관의 강의: 「큰 피해를 입힐 수 있다」. 1.5배는 지은 값). 괴물에게는 없다
+        bool critical = foe.Monster == 0 && Raking(foe.Heading, bearing), bow = critical && Math.Cos(bearing - foe.Heading) < 0;
+        bool primed = Primed(guns);
+        battle.Gauge[guns.Spot] = 0;
+        // 탄의 갈래: 포도탄은 선원을, 사슬탄은 돛을(느려진다), 철갑탄 · 철갑 유탄은 장갑을 뚫고, 중량포탄은 더 아프다.
         // 탄 이름은 클라이언트 표 21 의 것이고 효과의 크기는 지은 것이다
-        int ammo = Parts.Where(p => p.Slot == 4).GroupBy(p => p.D / 10).OrderByDescending(g => g.Sum(p => p.A)).First().Key;
-        double hit = Salvo((int)(GunsFitted * Math.Clamp(Crew / Math.Max(1, Stats.MinCrew), 0.3, 1)), ammo is 8 or 17 ? 0 : foe.Armor) * Math.Max(0.3, GunPierce / 30) * (rake ? 1.5 : 1);
-        double dead = hit * 0.04;
-        hit *= (1 + Option("Shot")) * (1 + Bonus("Shot")) * (rake ? 1 + Bonus("Rake") : 1);      // 포술 · 수평사격, 관통 스킬
+        int ammo = guns.Ammo;
+        double hit = Salvo((int)Math.Ceiling(guns.Guns * Math.Clamp(Crew / Math.Max(1, Stats.MinCrew), 0.3, 1)), ammo is 8 or 17 ? 0 : foe.Armor)
+                     * Math.Max(0.3, guns.Pierce * (1 + Bonus("Rake")) / 30) * (critical ? 1.5 : 1) * (primed ? 1.2 : 1);      // 관통 스킬은 관통력을 올린다
+        hit *= (1 + Option("Shot")) * (1 + Bonus("Shot"));      // 수평사격 — 더 잘 맞는 몫을 피해로 친다
         // 「상어 격퇴」 · 「크라켄 격퇴」 스킬(클라이언트 스킬 표의 이름) — 랭크마다 그 괴물에게 주는 피해 +10%(크기는 지은 값)
         if (foe.Monster > 0 && Data.Skills.Find(s => s.Name == (foe.Monster == 1 ? "상어 격퇴" : "크라켄 격퇴")) is { } repel) hit *= 1 + Rank(repel.Id) * 0.1;
-        dead = hit * 0.04;
+        double dead = hit * 0.04;
         if (ammo == 2) (hit, dead) = (hit * 0.4, hit * 0.15);
         else if (ammo == 3) { hit *= 0.6; foe.Cruise *= 0.85; }
         else if (ammo == 6) hit *= 1.2;
@@ -426,25 +559,23 @@ internal sealed partial class Voyage
         if (ammo is 4 or 10 or 17 or 18) { hit *= 1 + Bonus("Powder"); TrainEffect("Powder", 10); }
         if (HasStudy("해군사관의 기술 1")) hit *= 1.1;      // 대학 스킬 「해상 NPC와의 전투에서 포격 데미지가 10% 증가한다」
         // 가까이 붙어 쏘면 기관포가 갑판을 쓸고(선원), 화염방사기가 불을 붙인다(내구) — 특수장비. 크기는 지은 것
-        if (Distance(foe) < GunRange / 2)
+        if (Distance(foe) < guns.Far / 2)
         {
             if (Parts.Exists(p => p.Slot == 5 && p.A == 5)) dead += 3 + foe.Crew * 0.05;
             if (Parts.Exists(p => p.Slot == 5 && p.A == 6)) hit *= 1.2;
         }
-        if (foe.Monster > 0) dead = 0;      // 괴물은 선원이 없다 — 내구가 다해야 잡힌다(전에는 「선원 1」이 깎여 한 방에 잡혔다)
+        if (foe.Monster > 0) dead = 0;      // 괴물은 선원이 없다 — 내구가 다해야 잡힌다
         foe.Durability -= hit;
         foe.Crew -= dead;
-        battle.MyReload = ReloadSeconds * CannonReload * (1 - Math.Min(0.6, Option("Reload") + Bonus("Reload") + (Sail == 0 ? Option("FurledReload") : 0)));      // 「집중장전」: 돛을 접고 있는 동안 장전속도 50% 상승(원본 글의 수 그대로)      // 속사 스킬
+        if (bow) foe.Knots = 0;      // 「선수에 포탄을 맞으면 배가 멈춰버리니 조심하도록」(교관의 강의)
+        double off = Math.IEEERemainder(bearing - Heading, Math.Tau);
+        battle.Log.Add(Fill(guns.Spot switch { 1 => Text(20001, "목표, 전방의 %s. 조준하라!"), 2 => Text(20002, "목표, 후방의 %s. 조준하라!"), _ => off > 0 ? Text(20003, "목표, 오른쪽의 %s. 조준하라!") : Text(20004, "목표, 왼쪽의 %s. 조준하라!") }, foe.Name).Replace("，", ", "));
+        battle.Log.Add(Text(20005, "쏴라!"));
         battle.Shots.Add(new SeaShot { FromX = ShipX, FromY = ShipY, ToX = foe.X, ToY = foe.Y, Life = 1.1 });
-        battle.Hits.Add(new SeaHit { X = foe.X, Y = foe.Y, Text = $"{(rake ? "관통! " : "")}−{hit:0}" });
-        battle.Log.Add($"{Fill(Text(20006, "%s에게 포격 명중!"), foe.Name)}{(rake ? " (관통)" : "")} [{AmmoName(ammo)}] {Fill(Text(20007, "선체에 %d의 피해를 주었습니다!"), $"{hit:0}")}{(dead >= 1 ? " " + Fill(Text(20008, "선원들에게 %d의 피해를 주었습니다!"), $"{dead:0}") : "")}");
-        Cues.Enqueue("Cannon");
-        TrainEffect("Shot", 15); TrainEffect("Reload", 8); TrainEffect("Range", 8);
-        if (rake) TrainEffect("Rake", 20);
-        Studied("Shot");
-        if (rake) Studied("RakeShot");
-        Studied(Distance(foe) > GunRange * 0.6 ? "FarShot" : Distance(foe) < GunRange * 0.35 ? "NearShot" : "");
-        CheckBattleEnd(battle);
+        string mark = bow ? "선수 크리티컬" : critical ? "선미 크리티컬" : "";
+        battle.Hits.Add(new SeaHit { X = foe.X, Y = foe.Y, Text = $"{(critical ? mark + "! " : "")}−{hit:0}" });
+        battle.Log.Add($"{Fill(Text(20006, "%s에게 포격 명중!"), foe.Name)}{(critical ? $" ({mark})" : "")}{(primed ? " (완전 장전)" : "")} [{AmmoName(ammo)}] {Fill(Text(20007, "선체에 %d의 피해를 주었습니다!"), $"{hit:0}")}{(dead >= 1 ? " " + Fill(Text(20008, "선원들에게 %d의 피해를 주었습니다!"), $"{dead:0}") : "")}");
+        if (critical) Studied("RakeShot");
     }
 
     /// <summary>백병전을 건다 — 적선에 바짝 붙어 있어야 한다.</summary>
@@ -601,7 +732,9 @@ internal sealed partial class Voyage
         battle.Shots.RemoveAll(s => s.Age > s.Life);
         foreach (var hit in battle.Hits) hit.Age += dt;
         battle.Hits.RemoveAll(h => h.Age > 1.6);
-        battle.MyReload = Math.Max(0, battle.MyReload - dt);
+        for (battle.TickIn -= dt; battle.TickIn <= 0; battle.TickIn += BattleTick)
+            foreach (var guns in Batteries())
+                if (!battle.Boarding) battle.Gauge[guns.Spot] = Math.Min(GaugeNeed + guns.Fill * PrimedTicks, battle.Gauge[guns.Spot] + guns.Fill);
         battle.FoeReload = Math.Max(0, battle.FoeReload - dt);
         double far = Distance(foe);
 
@@ -801,26 +934,35 @@ internal sealed partial class Voyage
         {
             // 선수상의 「포탄 회피」 — 그 번의 포격이 통째로 빗나간다
             if (_random.NextDouble() < PartDodge) { _dodged++; battle.FoeReload = FoeReloadSeconds; battle.Log.Add("적의 포탄이 빗나갔다 — 선수상의 가호."); return; }
-            bool rake = Raking(Heading, bearing);
+            bool rake = Raking(Heading, bearing), bowHit = rake && Math.Cos(bearing - Heading) < 0;
             // 적은 한쪽 옆구리의 포만 쏜다 — 포문 수의 절반
             double hit = Salvo((int)(foe.Guns / 2 * Math.Clamp(foe.Crew / Math.Max(1, foe.MaxCrew * 0.4), 0.3, 1)), Stats.Armor) * (rake ? 1.5 : 1) * (1 - Math.Min(0.6, Option("ShotArmor") + Bonus("ShotArmor") + HonorEffect("ShotArmor") + (PrayerOn(3) ? 0.1 : 0))) * 0.5, dead = hit * 0.04;      // 적의 포격은 절반으로 친다(지은 값 — 그대로면 서너 번에 가라앉는다)
             Durability -= hit;
             Crew -= dead;
+            if (bowHit) Knots = 0;      // 선수에 맞으면 배가 멈춘다
             battle.FoeReload = FoeReloadSeconds;
             battle.Shots.Add(new SeaShot { FromX = foe.X, FromY = foe.Y, ToX = ShipX, ToY = ShipY, Life = 0.7 });
-            battle.Hits.Add(new SeaHit { X = ShipX, Y = ShipY, Text = $"{(rake ? "관통! " : "")}−{hit:0}", OnMe = true });
-            battle.Log.Add($"{Fill(Text(20009, "%s에게 공격을 받았습니다!"), foe.Name)}{(rake ? " (관통)" : "")} {Fill(Text(20010, "선체에 %d의 피해!"), $"{hit:0}")}{(dead >= 1 ? " " + Fill(Text(20011, "선원들에게 %d의 피해!"), $"{dead:0}") : "")}");
+            battle.Hits.Add(new SeaHit { X = ShipX, Y = ShipY, Text = $"{(bowHit ? "선수 크리티컬! " : rake ? "선미 크리티컬! " : "")}−{hit:0}", OnMe = true });
+            battle.Log.Add($"{Fill(Text(20009, "%s에게 공격을 받았습니다!"), foe.Name)}{(bowHit ? " (선수 크리티컬)" : rake ? " (선미 크리티컬)" : "")} {Fill(Text(20010, "선체에 %d의 피해!"), $"{hit:0}")}{(dead >= 1 ? " " + Fill(Text(20011, "선원들에게 %d의 피해!"), $"{dead:0}") : "")}");
             Cues.Enqueue("Cannon");
         }
-        if (far > EscapeReach)
+        // 경계선을 넘은 쪽이 퇴각한 것이다
+        bool foeLeft = FromCentre(battle, foe.X, foe.Y) > BorderRadius;
+        if (foeLeft || FromCentre(battle, ShipX, ShipY) > BorderRadius)
         {
-            battle.Result = foe.Kind == 0 || foe.Durability < foe.MaxDurability * 0.3 ? Text(20550, "적의 함대가 도망쳤습니다!") : Text(20549, "전투에서 퇴각하겠습니다!");
+            battle.Result = foeLeft ? Text(20550, "적의 함대가 도망쳤습니다!") : Text(20549, "전투에서 퇴각하겠습니다!");
             foe.Hunting = false;
             Say(battle.Result);
             Dialog = Dialog.Battle;
             return;
         }
         CheckBattleEnd(battle);
+    }
+
+    private static double FromCentre(SeaBattle battle, double x, double y)
+    {
+        double dx = WorldMap.DeltaX(battle.CentreX, x), dy = y - battle.CentreY;
+        return Math.Sqrt(dx * dx + dy * dy);
     }
 
     private void CheckBattleEnd(SeaBattle battle)
@@ -839,6 +981,7 @@ internal sealed partial class Voyage
         if (foe.Durability > 0 && foe.Crew >= 1) return;
 
         SeaQuestSunk(foe);
+        if (foe.Post is { } post) _postBack[post.Id] = Clock + PostBackSeconds;
         // 이겼다 — 돈과(상선이면) 짐, 전투 경험과 명성
         int exp = 10 + foe.MaxDurability / 20 + foe.Guns, fame = Math.Max(1, exp / 4);
         int money = foe.Monster > 0 ? 0 : 500 + foe.MaxDurability * (foe.Kind == 0 ? 20 : 8);

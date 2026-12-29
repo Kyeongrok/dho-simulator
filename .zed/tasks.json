@@ -1,0 +1,4 @@
+[
+  { "label": "dho 실행", "command": "dotnet run --project src\\Dho" },
+  { "label": "dho 빌드", "command": "dotnet build src\\Dho -o src\\Dho\\bin\\Debug\\net8.0-windows" }
+]

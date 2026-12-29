@@ -60,7 +60,7 @@ internal sealed unsafe class Gfx : IDisposable
 
     private readonly ID3D11Buffer _frameBuffer, _objectBuffer;
     private readonly ID3D11SamplerState _wrapSampler;
-    private readonly ID3D11BlendState _alphaBlend, _opaqueBlend, _multiplyBlend;
+    private readonly ID3D11BlendState _alphaBlend, _opaqueBlend, _multiplyBlend, _glowBlend;
     private readonly ID3D11DepthStencilState _depthWrite, _depthRead, _depthNone;
     private readonly ID3D11RasterizerState _cullNone;
 
@@ -102,6 +102,7 @@ internal sealed unsafe class Gfx : IDisposable
 
         _wrapSampler = Device.CreateSamplerState(SamplerDescription.AnisotropicWrap);
         _alphaBlend = Device.CreateBlendState(BlendDescription.NonPremultiplied);
+        _glowBlend = Device.CreateBlendState(BlendDescription.Additive);
         _opaqueBlend = Device.CreateBlendState(BlendDescription.Opaque);
         // 결과 = 이미 그린 빛 × 그리는 빛. 알파 쪽에는 빛깔 인자를 못 쓰므로(만들 때 오류가 난다) 따로 적는다 — 알파는 그대로 둔다
         var multiply = new BlendDescription();
@@ -224,6 +225,13 @@ internal sealed unsafe class Gfx : IDisposable
     }
 
     /// <summary>반투명: 깊이는 읽기만 하고 알파로 섞는다.</summary>
+    /// <summary>빛처럼 더해 그리기 — 불꽃.</summary>
+    public void Glow()
+    {
+        Context.OMSetBlendState(_glowBlend);
+        Context.OMSetDepthStencilState(_depthRead);
+    }
+
     public void Translucent()
     {
         Context.OMSetBlendState(_alphaBlend);
@@ -299,6 +307,7 @@ internal sealed unsafe class Gfx : IDisposable
         _depthWrite.Dispose();
         _opaqueBlend.Dispose();
         _alphaBlend.Dispose();
+        _glowBlend.Dispose();
         _wrapSampler.Dispose();
         _objectBuffer.Dispose();
         _frameBuffer.Dispose();

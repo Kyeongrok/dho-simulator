@@ -116,7 +116,7 @@
   { "SkillId": 69, "Name": "공업품 거래", "Effect": "TradeKind", "PerRank": 0.25, "Targets": [18] },
   { "SkillId": 70, "Name": "잡화 거래", "Effect": "TradeKind", "PerRank": 0.25, "Targets": [19] },
   { "SkillId": 127, "Name": "응급처치", "Effect": "CrewLoss", "PerRank": 0.03, "Targets": [] },
-  { "SkillId": 111, "Name": "포술", "Effect": "Shot", "PerRank": 0.04, "Targets": [] },
+  { "SkillId": 111, "Name": "포술", "Effect": "Gunnery", "PerRank": 0.5, "Targets": [] },
   { "SkillId": 115, "Name": "수평사격", "Effect": "Shot", "PerRank": 0.03, "Targets": [] },
   { "SkillId": 114, "Name": "탄도학", "Effect": "Range", "PerRank": 0.03, "Targets": [] },
   { "SkillId": 116, "Name": "속사", "Effect": "Reload", "PerRank": 0.03, "Targets": [] },

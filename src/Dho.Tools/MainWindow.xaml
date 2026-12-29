@@ -144,6 +144,14 @@
                 </DockPanel>
             </TabItem>
 
+            <TabItem Header="적선">
+                <DockPanel Margin="8">
+                    <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,6" Foreground="#FF505050"
+                               Text="바다의 정해진 자리에 늘 있는 해적선(지은 값, sea-foes.json). X · Y 는 바다의 세계 좌표, Ship 은 배 종류의 이름(「배」 탭과 같아야 한다). Durability · Crew · Guns 는 0 이면 그 배의 본디 능력치. Id 는 겹치지 않게." />
+                    <DataGrid x:Name="SeaFoeGrid" AutoGenerateColumns="True" CanUserAddRows="True" />
+                </DockPanel>
+            </TabItem>
+
             <TabItem Header="재해">
                 <DockPanel Margin="8">
                     <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,6" Foreground="#FF505050"

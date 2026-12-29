@@ -266,7 +266,7 @@ internal sealed partial class Voyage
     {
         if (Battle is not { Result: null } battle) { Say("(시험) 싸움이 없다"); return; }
         var foe = battle.Foe;
-        battle.MyReload = 0;
+        Array.Fill(battle.Gauge, GaugeNeed);
         if (GunsFitted <= 0 && Data.ShipParts.Find(p => p.Slot == 4 && p.A > 0) is { } gun) Parts.Add(gun);      // 시험용 배에는 대포가 없다
         if (FireBlocker() is { } why) { Say($"(시험) 포를 못 쏜다 — {why}"); return; }
         int[] navy = [.. Data.Research.Where(r => r.Skill.Replace(" ", "") == "해군사관의기술1").Select(r => r.No)];
@@ -274,7 +274,8 @@ internal sealed partial class Voyage
         for (int shot = 0; shot < 800; shot++)
         {
             foreach (int no in navy) { if (shot % 2 == 1) StudyDone.Add(no); else StudyDone.Remove(no); }
-            (foe.Durability, foe.Crew, battle.MyReload) = (1e9, 1e6, 0);
+            (foe.Durability, foe.Crew) = (1e9, 1e6);
+            Array.Fill(battle.Gauge, GaugeNeed);
             Fire();
             sum[shot % 2] += 1e9 - foe.Durability;
             battle.Shots.Clear(); battle.Hits.Clear();

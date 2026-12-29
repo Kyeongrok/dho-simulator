@@ -197,7 +197,7 @@ internal sealed class Hud(Canvas canvas, Voyage voyage)
     public void BentoForTest() => (_bentoOpen, _bentoLeft) = (true, true);
 
     // 창의 보조 아이디(번호) — 가운데 창은 창 갈래(Dialog)의 차례, 그 밖의 창은 201 부터. 번호가 바뀌지 않게 늘 끝에만 더한다
-    private static readonly string[] ExtraWindows = ["WndItemsRecipe", "WndItemsShop", "WndItemsAdd", "WndItemsShip", "WndPort", "WndMod", "WndWarp", "WndDev", "WndKeys", "WndSound", "WndDisplay", "WndLog", "WndBattleBar", "WndShipCompare", "WndWiki", "WndIcons", "WndEffects", "WndNavTurn", "WndNavRoutes", "WndNavRouteEdit"];
+    private static readonly string[] ExtraWindows = ["WndItemsRecipe", "WndItemsShop", "WndItemsAdd", "WndItemsShip", "WndPort", "WndMod", "WndWarp", "WndDev", "WndKeys", "WndSound", "WndDisplay", "WndLog", "WndBattleBar", "WndBattleFoe", "WndShipCompare", "WndWiki", "WndIcons", "WndEffects", "WndNavTurn", "WndNavRoutes", "WndNavRouteEdit"];
 
     public static int WindowNumber(string id)
     {
@@ -1282,14 +1282,59 @@ internal sealed class Hud(Canvas canvas, Voyage voyage)
         foreach (var (lx, at, text, tone) in ShipLabels)
         {
             float ly = at, half = text.Length * 7f + 6;
-            if (tone < 3)
+            if (tone is < 3 or > 4)
             {
                 for (int tries = 0; tries < 6 && placed.Exists(p => MathF.Abs(p.Y - ly) < 16 && MathF.Abs(p.X - lx) < p.Half + half); tries++) ly -= 17;
                 placed.Add((lx, ly, half));
             }
-            if (tone >= 3) canvas.Text(text, lx - 120, ly - 22, 240, 24, 18, tone == 4 ? new Color4(1f, 0.35f, 0.3f, 1) : new Color4(1f, 0.9f, 0.3f, 1), 1, true);      // 해전의 피해 글 — 3 적이 입은 것 · 4 이쪽이 입은 것
-            else canvas.Text(text, lx - 120, ly - 20, 240, 20, 13, tone == 1 ? new Color4(1f, 0.45f, 0.4f, 1) : tone == 2 ? new Color4(0.6f, 0.8f, 1f, 1) : new Color4(0.95f, 0.95f, 0.8f, 1), 1, true);
+            if (tone is 3 or 4) HitLabel(text, lx, ly);
+            else if (tone is 1 or 5 or 6)
+            {
+                // 적은 초록 이름과 왼쪽의 붉은 칼, 싸우는 상대(기함)는 머리와 칼, 나는 머리와 방패 · 깃발(원본 화면; 사용자, w-1096)
+                float wide = 0;
+                foreach (char c in text) wide += c < 0x100 ? 7 : 13;
+                float left = lx - wide / 2, iconX = left - 26 - (tone == 6 ? 24 : 0);
+                int mark = tone == 1 ? 420 : tone == 5 ? 419 : 421;
+                canvas.Image($"gm0:{mark}", () => (_markParts ??= new UiParts(0)).Pixels(mark), iconX, ly - 18, 24, 16);
+                if (tone == 6) PartImage(164 + voyage.NationId, left - 27, ly - 20, 26, 20);
+                canvas.Text(text, lx - 140, ly - 20, 280, 20, 13, tone == 6 ? Canvas.White : new Color4(0.62f, 0.95f, 0.45f, 1), 1, true);
+                if (tone == 5)
+                {
+                    // 조준 표시 — 청록 화살촉 넷이 이름을 둘러싸고 안쪽을 가리킨다(원본 부품 gm000002 의 241, 그림은 왼쪽 위를 본다)
+                    float breath = 1.5f * MathF.Sin((float)voyage.Clock * 5);
+                    for (int k = 0; k < 4; k++)
+                    {
+                        int sx = k is 0 or 3 ? -1 : 1, sy = k < 2 ? -1 : 1;
+                        PartImage(241, lx + sx * (26 + breath) - 8, ly - 10 + sy * (20 + breath) - 8, 16, 16, MathF.PI + k * MathF.PI / 2);
+                    }
+                }
+            }
+            else canvas.Text(text, lx - 120, ly - 20, 240, 20, 13, tone == 7 ? new Color4(1f, 0.45f, 0.4f, 1) : tone == 2 ? new Color4(0.6f, 0.8f, 1f, 1) : new Color4(0.95f, 0.95f, 0.8f, 1), 1, true);
         }
+    }
+
+    // 해전의 피해 — 흰 테를 두른 붉은 숫자(원본 부품: 테 142 ~ 153, 숫자 130 ~ 141)와 「Critical!!」 그림(80)
+    private void HitLabel(string text, float x, float y)
+    {
+        int sign = text.LastIndexOfAny(['−', '+']);
+        string head = sign < 0 ? text : text[..sign].Trim(), digits = sign < 0 ? "" : text[(sign + 1)..];
+        if (digits.Length == 0 || !digits.All(char.IsAsciiDigit)) { canvas.Text(text, x - 120, y - 22, 240, 24, 18, new Color4(1f, 0.35f, 0.3f, 1), 1, true); return; }
+        const float w = 12, h = 18, step = 10;
+        float left = x - (digits.Length + 1) * step / 2;
+        for (int k = 0; k <= digits.Length; k++)
+        {
+            int glyph = k == 0 ? (text[sign] == '+' ? 10 : 11) : digits[k - 1] - '0';
+            PartImage(142 + glyph, left + k * step, y - h, w, h);
+            canvas.Image($"gm2red:{glyph}", () =>
+            {
+                if (Part(130 + glyph) is not { } part) return null;
+                var red = (byte[])part.Bgra.Clone();
+                for (int i = 0; i < red.Length; i += 4) (red[i], red[i + 1], red[i + 2]) = (45, 30, 215);
+                return (part.Width, part.Height, red);
+            }, left + k * step, y - h, w, h);
+        }
+        if (head.Contains("크리티컬")) PartImage(80, x - 51, y - h - 24, 102, 24);
+        else if (head != "") canvas.Text(head, x - 100, y - h - 18, 200, 18, 12, Canvas.White, 1, true);
     }
 
     private bool _landItems;
@@ -1388,35 +1433,56 @@ internal sealed class Hud(Canvas canvas, Voyage voyage)
         voyage.Dialog = Dialog.None;
     }
 
+    /// <summary>포대의 장전 게이지 빛깔.</summary>
+    public Color4 GaugeColor(Voyage.Battery guns) =>
+        voyage.Primed(guns) ? (voyage.Clock * 3 % 1 < 0.5 ? new Color4(0.85f, 0.05f, 0.05f, 1) : new Color4(0.45f, 0.02f, 0.02f, 1))
+        : voyage.Loaded(guns) ? new Color4(1f, 0.38f, 0.32f, 1) : new Color4(0.95f, 0.8f, 0.3f, 1);
+
     /// <summary>해전 표시줄 — 싸우는 동안 화면 위쪽에: 두 배의 내구 · 선원, 거리와 사정, 장전, 포격 · 백병전.</summary>
     private void BattleBar()
     {
         if (voyage.Battle is not { Result: null } battle || voyage.Dialog != Dialog.None) return;
-        const float w = 640, h = 104;
-        float x = (canvas.Width - w) / 2, y = 16;
-        canvas.PanelId = "WndBattleBar";
-        canvas.Panel(x, y, w, h);
-        canvas.Block(x, y, w, h);
         var foe = battle.Foe;
-        var mine = voyage.Stats;
-        void Side(float sx, string title, double durability, int most, double crew, int crewMost, Color4 tone, int align)
+        // 적의 상태 — 둥근 지도 위의 작은 창(원본 화면의 자리)
+        const float fw = 190, fh = 78;
+        float fx = canvas.Width - fw - 8, fy = _seaMapRect.Y - fh - 12;
+        canvas.PanelId = "WndBattleFoe";
+        canvas.Panel(fx, fy, fw, fh);
+        canvas.Text(foe.Name, fx + 8, fy + 3, fw - 16, 20, foe.Name.Length > 13 ? 11 : 13, Canvas.White, 0, true);
+        void Gauge(float gy, int icon, double value, double most, Color4 tone)
         {
-            canvas.Text(title, sx, y + 6, 220, 20, title.Length > 26 ? 9 : title.Length > 20 ? 10 : title.Length > 16 ? 12 : 14, tone, align, true);
-            canvas.Fill(sx, y + 30, 220, 6, new Color4(0.03f, 0.05f, 0.16f, 0.9f));
-            canvas.Fill(sx, y + 30, 220 * (float)Math.Clamp(durability / Math.Max(1, most), 0, 1), 6, new Color4(0.90f, 0.35f, 0.40f, 1));
-            canvas.Text($"{voyage.Text(726, "내구도")} {Math.Max(0, durability):0} / {most}", sx, y + 38, 220, 18, 12, Canvas.White, align);
-            canvas.Fill(sx, y + 58, 220, 5, new Color4(0.03f, 0.05f, 0.16f, 0.9f));
-            canvas.Fill(sx, y + 58, 220 * (float)Math.Clamp(crew / Math.Max(1, crewMost), 0, 1), 5, new Color4(0.35f, 0.85f, 0.45f, 1));
-            canvas.Text($"{voyage.Text(541, "선원")} {Math.Max(0, crew):0} / {crewMost}", sx, y + 65, 220, 18, 12, Canvas.White, align);
+            canvas.Image($"gm0:{icon}", () => (_markParts ??= new UiParts(0)).Pixels(icon), fx + 12, gy, 18, 18);
+            canvas.Text($"{Math.Max(0, value):0} / {most:0}", fx + 36, gy - 2, fw - 48, 18, 13, value < most * 0.3 ? new Color4(1f, 0.45f, 0.5f, 1) : Canvas.White, 2);
+            canvas.Fill(fx + 36, gy + 17, fw - 48, 3, new Color4(0.25f, 0.27f, 0.35f, 1));
+            canvas.Fill(fx + 36, gy + 17, (fw - 48) * (float)Math.Clamp(value / Math.Max(1, most), 0, 1), 3, tone);
         }
-        Side(x + 12, $"{voyage.PlayerName} — 포 {voyage.GunsFitted}문", voyage.Durability, mine.Durability, voyage.Crew, mine.MaxCrew, new Color4(0.6f, 0.8f, 1f, 1), 0);
-        Side(x + w - 232, foe.Monster > 0 ? foe.Name : $"{Voyage.SeaShipKinds[foe.Kind]} 「{foe.Name}」 — 포 {foe.Guns}문", foe.Durability, foe.MaxDurability, foe.Crew, foe.MaxCrew, new Color4(1f, 0.5f, 0.45f, 1), 2);
-        // 가운데: 쏠 수 있는가와 장전
-        float mx = x + 240, mw = w - 480;
+        Gauge(fy + 25, 301, foe.Durability, foe.MaxDurability, new Color4(0.90f, 0.35f, 0.40f, 1));
+        if (foe.Monster == 0) Gauge(fy + 50, 330, foe.Crew, foe.MaxCrew, new Color4(0.45f, 0.85f, 0.35f, 1));
+        // 내 포대의 장전 게이지 — 지도 왼쪽에 대포 그림(원본 부품 262 ~ 264)과 틀(265). 원본은 배 그림 위에 얹지만 그 배 그림은 못 찾았다
+        var batteries = voyage.Batteries();
+        float cannonX = _seaMapRect.X - 104, cannonY = _seaMapRect.Y + _seaMapRect.Size - 22 - batteries.Count * 24;
+        for (int i = 0; i < batteries.Count; i++, cannonY += 24)
+        {
+            var guns = batteries[i];
+            bool side = guns.Spot == 0;
+            canvas.Text(Voyage.CannonSpots[guns.Spot].Replace("포", ""), cannonX - 40, cannonY - 1, 36, 18, 12, Canvas.White, 2);
+            PartImage(side ? 263 : guns.Spot == 1 ? 262 : 264, cannonX + (side ? 0 : 8), cannonY + (side ? 3 : -5), side ? 28 : 12, side ? 12 : 28);
+            PartImage(265, cannonX + 32, cannonY + 5, 54, 8);
+            canvas.Fill(cannonX + 33, cannonY + 7, 52 * (float)Math.Clamp(battle.Gauge[guns.Spot] / voyage.GaugeNeed, 0, 1), 4, GaugeColor(guns));
+        }
+        // 싸움의 글 — 기록 창 위에 배경 없이 흐른다(원본 화면)
+        // 한 마디에 한 줄 — 원본도 「…에게 포격 명중!」 「선체에 …!」 를 줄을 나눠 적는다
+        var talk = battle.Log.TakeLast(7).SelectMany(l => l.Replace("! ", "!\n").Split('\n')).TakeLast(7).ToList();
+        int said = talk.Count;
+        for (int i = 0; i < said; i++) canvas.Text(talk[i], 10, canvas.Height - 186 - (said - i) * 18, 620, 18, 13, Canvas.White);
+        // 단추들 — 이 자리와 모양은 이 게임의 것
+        const float w = 344;
+        float x = (canvas.Width - w) / 2, y = 6, mx = x + 8, mw = w - 16;
+        canvas.PanelId = "WndBattleBar";
+        canvas.Panel(x, 6, w, 102);
+        canvas.Block(x, 6, w, 102);
         string? why = voyage.FireBlocker();
-        canvas.Text(battle.Boarding ? "백병전!" : why ?? "쏠 수 있다", mx, y + 4, mw, 18, 12, why == null ? new Color4(0.5f, 1f, 0.6f, 1) : new Color4(1f, 0.75f, 0.45f, 1), 1);
-        canvas.Fill(mx, y + 24, mw, 5, new Color4(0.03f, 0.05f, 0.16f, 0.9f));
-        canvas.Fill(mx, y + 24, mw * (float)Math.Clamp(1 - battle.MyReload / 6, 0, 1), 5, new Color4(0.95f, 0.8f, 0.3f, 1));
+        canvas.Text(battle.Boarding ? "백병전!" : why ?? "쏠 수 있다", mx, y + 4, mw, 18, 13, why == null ? new Color4(0.5f, 1f, 0.6f, 1) : new Color4(1f, 0.75f, 0.45f, 1), 1);
         if (battle.Boarding)
         {
             // 백병전: 전술 셋 가운데 하나 — 고른 것 아래에 금빛 줄
@@ -1439,7 +1505,6 @@ internal sealed class Hud(Canvas canvas, Voyage voyage)
             if (voyage.CanAid && canvas.Button("원군", mx + ++cell * each, y + 66, each - 2, 28, !battle.AidCalled && battle.Foe.Monster == 0, cells > 2 ? 10 : 12)) voyage.CallAid();
             if (voyage.CanFlee && canvas.Button("도주", mx + ++cell * each, y + 66, each - 2, 28, battle.RetreatIn <= 0, 12)) voyage.Flee();
         }
-        if (battle.Log.Count > 0) canvas.Text(battle.Log[^1], x, y + h + 2, w, 18, 12, Canvas.White, 1);
     }
 
     /// <summary>시내에서 내 캐릭터 머리 위의 화면 자리 — 창이 프레임마다 넣는다.</summary>
@@ -2225,7 +2290,7 @@ internal sealed class Hud(Canvas canvas, Voyage voyage)
             (247, "보급", true, () => voyage.Dialog = Dialog.Supply),
             (184, "선원 모집", true, () => voyage.Dialog = Dialog.Recruit),      // 이 그림은 원본의 선원 모집이다(사용자, 2026-10-10 — 전에는 조합을 여는 데 썼다)
             (253, "선박교환", true, () => voyage.Dialog = Dialog.ShipSwap),
-            (256, "시내", voyage.City.TownScene != 0, () => voyage.TownView = true),
+            (256, "항구 앞", voyage.City.TownScene != 0, () => voyage.TownView = true),      // 이 그림은 원본의 「항구 앞」이다(사용자, 2026-10-11) — 전에는 「시내」라고 적었다
             (259, "교역소", true, () => voyage.Dialog = Dialog.Trade),
             (265, "조선소", voyage.HasShipyard, () =>
             {
@@ -2236,11 +2301,12 @@ internal sealed class Hud(Canvas canvas, Voyage voyage)
             (13, "의뢰 내용", voyage.Quest != null || voyage.TradeJob != null || voyage.SeaJob != null, () => voyage.Dialog = Dialog.QuestDetail),
             (154, "스킬 (X)", true, () => voyage.Dialog = Dialog.Skills),
             (43, "주점 (부관)", true, () => voyage.Dialog = voyage.HasTavern ? Dialog.Tavern : Dialog.Aides),
-            (208, "왕궁 (칙명)", voyage.AtCourt || voyage.Order != null, () => voyage.Dialog = Dialog.Court),
+            (-476, "왕궁 (칙명)", voyage.AtCourt || voyage.Order != null || voyage.City.Rooms.Contains("왕궁"), () => voyage.Dialog = Dialog.Court),      // 남의 나라 본거지(런던 따위)의 왕궁도 열린다 — 칙명 · 작위는 제 나라에서만. 그림은 화면 부품 476(사용자, 2026-10-11)
             (262, $"투자 ({voyage.InvestHost})", voyage.CanInvestHere, () => voyage.Dialog = Dialog.Invest),
             (250, "개인농장", voyage.AtFarm, () => voyage.Dialog = Dialog.Farm),
             (193, "무역 상인 (남만 무역)", voyage.NanbanLandHere != null, () => voyage.Dialog = Dialog.Nanban),      // 동아시아의 도시에서만 켜진다 — 그림(193 선물 상자)은 지은 짝
             (187, "대장간", true, () => voyage.Dialog = Dialog.Forge),
+            (-481, "대학", true, () => voyage.Dialog = Dialog.University),      // 항구에서도 대학 창을 연다(사용자, 2026-10-11: 「항구에도 대학 메뉴 추가」) — 원본은 옥스포드의 강의실에서만. 그림은 화면 부품 481(사용자, 2026-10-11: 「아이콘은 481번」)
             (220, voyage.GuildName, true, () => voyage.Dialog = Dialog.Guild),      // 조합은 뒤쪽으로 옮겼다 — 그림(220)은 지은 짝
             (208, voyage.PermitOffered() is { } permit ? $"집정관 — {permit.Name} 입항 허가 (명성 {voyage.TotalFame:N0} / {permit.Fame:N0})" : "집정관 (입항 허가)", voyage.PermitOffered() is { CityId: not 0 } offered && voyage.TotalFame >= offered.Fame, voyage.TakePermit),
         ];
@@ -2261,8 +2327,23 @@ internal sealed class Hud(Canvas canvas, Voyage voyage)
         if (voyage.Dialog != Dialog.None) return;
 
         for (int i = 0; i < buttons.Length; i++)
-            if (Command(buttons[i].Icon, x + 9 + i % 4 * (w - 18) / 4, y + 28 + i / 4 * 28 * icon, buttons[i].Enabled, buttons[i].Label, icon))
+            if (buttons[i].Icon < 0 ? PartCommand(-buttons[i].Icon, x + 9 + i % 4 * (w - 18) / 4, y + 28 + i / 4 * 28 * icon, buttons[i].Enabled, buttons[i].Label, icon)
+                                    : Command(buttons[i].Icon, x + 9 + i % 4 * (w - 18) / 4, y + 28 + i / 4 * 28 * icon, buttons[i].Enabled, buttons[i].Label, icon))
                 buttons[i].Run();
+    }
+
+    /// <summary>그림 단추 자리에 화면 부품 그림(아이콘 목록의 번호)을 놓은 단추 — 단추 묶음에 제 그림이 없는 것(왕궁 476 · 대학 481)에 쓴다. 올리면 금빛 테두리.</summary>
+    private bool PartCommand(int part, float x, float y, bool enabled, string label, float scale = 1)
+    {
+        float w = 40 * scale, h = 24 * scale;
+        bool hover = enabled && canvas.Hover(x, y, w, h);
+        if (!canvas.Image($"gm0:{part}", () => (_markParts ??= new UiParts(0)).Pixels(part), x + (w - h) / 2, y, h, h, 0, false, enabled ? 1 : 0.4f))
+            return canvas.Button(label, x, y, w, h, enabled, 11);
+        if (hover) canvas.Frame(x + (w - h) / 2 - 1, y - 1, h + 2, h + 2, Canvas.Gold, 1.2f);
+        if (canvas.Hover(x, y, w, h)) _commandTip = (label, x, y + h + 2);
+        if (!hover || !canvas.Pointer.Clicked) return false;
+        (canvas.Pointer.Consumed, canvas.Pressed) = (true, true);
+        return true;
     }
 
     /// <summary>시내의 걷는 면과 지금 선 자리 — 창이 프레임마다 넣는다. 없으면 내려다보기만 한다.</summary>
@@ -2575,6 +2656,10 @@ internal sealed class Hud(Canvas canvas, Voyage voyage)
             if (round)
                 foreach (var shore in voyage.Data.Landings)
                     if (shore.X != 0 || shore.Y != 0) Mark(shore.X, shore.Y, new Color4(0.55f, 0.9f, 0.5f, 1), 1.5f);
+            // 정해진 자리의 적선 — 아직 멀어서 안 떠 있어도 붉은 점(검은 테가 굵다)
+            if (round)
+                foreach (var post in voyage.PostedFoes)
+                    if (!voyage.SeaShips.Exists(s => s.Post == post)) Mark(post.X, post.Y, new Color4(1f, 0.2f, 0.2f, 1), 3);
             // 다른 배 — 해적은 붉은 점, 제 나라 배는 푸른 점, 그 밖은 흰 점(둥근 지도에만)
             if (round)
                 foreach (var other in voyage.SeaShips)
@@ -8925,6 +9010,17 @@ internal sealed class Hud(Canvas canvas, Voyage voyage)
             if (city == voyage.City && voyage.Mode == Mode.Port) canvas.Circle(house.X, house.Y, 9, Canvas.Gold, false, 1.5f);
             if (canvas.Hover(house.X - 7, house.Y - 8, 14, 14)) _tip = ($"{city.Name} ({voyage.CultureName(city)})", house.X, house.Y - 10);
         }
+        // 정해진 자리의 적선 — 붉은 가위표
+        foreach (var post in voyage.PostedFoes)
+        {
+            if (Spot(post.X, post.Y) is not { } skull) continue;
+            foreach (var (tone, thick) in new[] { (new Color4(0.1f, 0.02f, 0.02f, 1), 4f), (new Color4(1f, 0.25f, 0.2f, 1), 2f) })
+            {
+                canvas.Line(skull.X - 5, skull.Y - 5, skull.X + 5, skull.Y + 5, tone, thick);
+                canvas.Line(skull.X - 5, skull.Y + 5, skull.X + 5, skull.Y - 5, tone, thick);
+            }
+            if (canvas.Hover(skull.X - 7, skull.Y - 7, 14, 14)) _tip = ($"해적 「{post.Name}」 ({post.Ship})", skull.X, skull.Y - 10);
+        }
         if (voyage.DelegateTo != null)
             for (int k = voyage.DelegateRouteAt; k < voyage.DelegateRoute.Count; k += 3)
                 if (Spot(voyage.DelegateRoute[k].X, voyage.DelegateRoute[k].Y) is { } dot) canvas.Circle(dot.X, dot.Y, 1.3f, Canvas.White);
@@ -8943,7 +9039,7 @@ internal sealed class Hud(Canvas canvas, Voyage voyage)
         if (ArrowButton(136, x + w - 28, my + ChartH / 2 - 16, 24, 32, true, 12)) _chartX++;
         if (canvas.Button("▲", mx + ChartW / 2 - 16, my - 26, 32, 22, cy > 0, 12)) _chartY = cy - 1;
         if (canvas.Button("▼", mx + ChartW / 2 - 16, my + ChartH + 4, 32, 22, cy < pagesY, 12)) _chartY = cy + 1;
-        canvas.Text($"내 배 ({voyage.ShipX:0}, {voyage.ShipY:0}) · 붉은 집: 도시 · 초록 점: 상륙지 — 표 위에 마우스를 올리면 이름이 뜬다", x + 30, y + h - 62, w - 60, 20, 12, Canvas.Dim);
+        canvas.Text($"내 배 ({voyage.ShipX:0}, {voyage.ShipY:0}) · 붉은 집: 도시 · 초록 점: 상륙지 · 가위표: 해적 — 마우스를 올리면 이름", x + 142, y + h - 34, w - 290, 20, 12, Canvas.Dim);
         if (canvas.Button("내 배로", x + 30, y + h - 40, 100, 30, true, 13)) OpenChart();
         if (canvas.CloseButton(voyage.Text(25419, "이전"), x + w - 140, y + h - 42, 110, 34)) voyage.Dialog = Dialog.None;
     }
